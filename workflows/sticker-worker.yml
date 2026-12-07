@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       triggered_by:
-        description: 'Pemicu worker (misal: vps2-overflow)'
+        description: 'Pemicu worker (misal: vps1-busy-no-worker-left)'
         required: false
         default: 'vps2'
 
