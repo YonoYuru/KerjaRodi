@@ -1,0 +1,40 @@
+name: Sound Sticker Cloud Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      triggered_by:
+        description: 'Pemicu worker (misal: vps2-overflow)'
+        required: false
+        default: 'vps2'
+
+concurrency:
+  group: sticker-cloud-worker
+  cancel-in-progress: false
+
+jobs:
+  render-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg & Fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+
+      - name: Jalankan Sticker Worker Loop
+        env:
+          VPS2_BASE_URL: ${{ secrets.VPS2_BASE_URL }}
+          VPS1_BRIDGE_URL: ${{ secrets.VPS1_BRIDGE_URL }}
+          WEB_API_SECRET: ${{ secrets.WEB_API_SECRET }}
+          IDLE_TIMEOUT_SEC: '240'
+        run: node githubWorker.js
