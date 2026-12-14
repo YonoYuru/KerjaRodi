@@ -208,6 +208,89 @@ async function processSingleJob(job) {
     }
 }
 
+async function processWaBotJob(job) {
+    currentState = 'busy';
+    currentJobId = `wa_${job.jobId}`;
+    await sendHeartbeat('busy', currentJobId);
+
+    const mediaPath = path.join(WORK_DIR, `wa_in_${job.jobId}_media`);
+    const audioPath = path.join(WORK_DIR, `wa_in_${job.jobId}_audio`);
+    const outWebp = path.join(WORK_DIR, `wa_out_${job.jobId}.webp`);
+    const outOgg = path.join(WORK_DIR, `wa_out_${job.jobId}.ogg`);
+
+    try {
+        console.log(`[GH WORKER] Memproses WA Job #${job.jobId} (mode: ${job.mode})...`);
+
+        if (job.hasMedia) {
+            await downloadFile(VPS1_BRIDGE_URL, `/api/wa-worker/file/${job.jobId}?type=media`, mediaPath);
+        }
+        if (job.hasAudioFile) {
+            await downloadFile(VPS1_BRIDGE_URL, `/api/wa-worker/file/${job.jobId}?type=audio`, audioPath);
+        }
+
+        if (job.mode === 'brat' || job.mode === 'bratv' || job.mode === 'rn') {
+            await requestJson(VPS1_BRIDGE_URL, '/api/wa-worker/complete', 'POST', {
+                workerType: 'github',
+                jobId: job.jobId,
+                ok: true,
+                passthroughLightTask: true
+            }, 30000);
+            console.log(`[GH WORKER] Selesai WA Light Job #${job.jobId}`);
+            return;
+        }
+
+        const conv = await processWebStickerJob({
+            mediaPath,
+            isVideo: Boolean(job.isVideo),
+            audioPath: job.hasAudioFile ? audioPath : null,
+            startSec: job.opts.startSec || 0,
+            durationSec: job.opts.durationSec || 5,
+            audioStartSec: job.opts.audioStartSec || 0,
+            maxDurLimit: job.opts.maxDurLimit || 15,
+            maxFpsLimit: job.opts.maxFpsLimit || 15,
+            cropBox: job.opts.cropBox || null,
+            topText: job.opts.topText || '',
+            bottomText: job.opts.bottomText || '',
+            outWebpPath: outWebp,
+            outOggPath: outOgg
+        });
+
+        const webpBase64 = fs.readFileSync(outWebp).toString('base64');
+        const oggBase64 = (conv.hasAudio && fs.existsSync(outOgg))
+            ? fs.readFileSync(outOgg).toString('base64')
+            : null;
+
+        await requestJson(VPS1_BRIDGE_URL, '/api/wa-worker/complete', 'POST', {
+            workerType: 'github',
+            jobId: job.jobId,
+            ok: true,
+            webpBase64,
+            oggBase64,
+            isAnimated: conv.isAnimated,
+            dimension: conv.dimension,
+            audioDurationSec: conv.audioDurationSec,
+            fps: conv.fps
+        }, 60000);
+
+        console.log(`[GH WORKER] Selesai WA Job #${job.jobId} -> Terkirim ke VPS 1`);
+    } catch (err) {
+        console.error(`[GH WORKER WA ERROR] #${job.jobId}:`, err.message);
+        try {
+            await requestJson(VPS1_BRIDGE_URL, '/api/wa-worker/complete', 'POST', {
+                workerType: 'github',
+                jobId: job.jobId,
+                ok: false,
+                error: err.message
+            }, 15000);
+        } catch (_) {}
+    } finally {
+        cleanupFiles([mediaPath, audioPath, outWebp, outOgg]);
+        currentState = 'idle';
+        currentJobId = null;
+        await sendHeartbeat('idle', null);
+    }
+}
+
 async function shutdownGracefully(reason) {
     if (isShuttingDown) return;
     isShuttingDown = true;
@@ -220,7 +303,7 @@ process.on('SIGTERM', () => shutdownGracefully('SIGTERM'));
 process.on('SIGINT', () => shutdownGracefully('SIGINT'));
 
 async function mainLoop() {
-    console.log(`[GH WORKER] Online! Terhubung ke VPS 2: ${VPS2_BASE_URL}`);
+    console.log(`[GH WORKER] Online! Terhubung ke VPS 1 & VPS 2`);
     await sendHeartbeat('idle', null);
 
     const hbTimer = setInterval(() => {
@@ -232,7 +315,23 @@ async function mainLoop() {
 
     while (!isShuttingDown) {
         try {
-            const claimRes = await requestJson(VPS2_BASE_URL, '/api/worker/claim', 'POST', {}, 15000);
+            const waClaimRes = await requestJson(VPS1_BRIDGE_URL, '/api/wa-worker/claim', 'POST', {
+                workerId: 'github-cloud',
+                workerType: 'github',
+                workerName: 'GitHub Actions Cloud'
+            }, 15000);
+
+            if (waClaimRes.data?.job) {
+                await processWaBotJob(waClaimRes.data.job);
+                lastActiveTime = Date.now();
+                continue;
+            }
+
+            const claimRes = await requestJson(VPS2_BASE_URL, '/api/worker/claim', 'POST', {
+                workerId: 'github-cloud',
+                workerType: 'github',
+                workerName: 'GitHub Actions Cloud'
+            }, 15000);
             const job = claimRes.data?.job || null;
 
             if (job) {
@@ -250,7 +349,7 @@ async function mainLoop() {
             break;
         }
 
-        await new Promise(r => setTimeout(r, 2000));
+        await new Promise(r => setTimeout(r, 1500));
     }
 }
 
