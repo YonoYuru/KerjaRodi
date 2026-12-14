@@ -100,13 +100,29 @@ function cleanupFiles(paths) {
 }
 
 async function sendHeartbeat(status = currentState, jobId = currentJobId) {
+    // 1. Lapor ke VPS 2 (Web Studio)
     try {
         await requestJson(VPS2_BASE_URL, '/api/worker/heartbeat', 'POST', {
+            workerId: 'github-cloud',
+            workerType: 'github',
             status,
             currentJobId: jobId
         }, 10000);
     } catch (e) {
-        console.warn('[HEARTBEAT WARN]', e.message);
+        console.warn('[HEARTBEAT VPS2 WARN]', e.message);
+    }
+
+    // 2. Lapor ke VPS 1 (Bot WA) agar VPS 1 tahu GitHub sedang ONLINE/OFFLINE tanpa perlu polling
+    try {
+        await requestJson(VPS1_BRIDGE_URL, '/api/wa-worker/heartbeat', 'POST', {
+            workerId: 'github-cloud',
+            workerType: 'github',
+            workerName: 'GitHub Actions Cloud',
+            status,
+            currentJobId: jobId
+        }, 10000);
+    } catch (e) {
+        console.warn('[HEARTBEAT VPS1 WARN]', e.message);
     }
 }
 
