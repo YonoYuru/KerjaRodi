@@ -268,6 +268,8 @@ async function processWebStickerJob(opts) {
         ]
         : (quality === 'high'
             ? [
+                { dim: 400, fps: safeFps, q: 88 },
+                { dim: 360, fps: safeFps, q: 80 },
                 { dim: 320, fps: safeFps, q: 75 },
                 { dim: 256, fps: safeFps, q: 78 },
                 { dim: 240, fps: safeFps, q: 68 },
