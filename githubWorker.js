@@ -156,6 +156,9 @@ async function processSingleJob(job) {
             audioStartSec: job.opts.audioStartSec,
             maxDurLimit: job.opts.maxDurLimit,
             maxFpsLimit: job.opts.maxFpsLimit,
+            fps: job.opts.fps,
+            quality: job.opts.quality,
+            maxTargetBytes: job.opts.maxTargetBytes,
             cropBox: job.opts.cropBox,
             topText: job.opts.topText,
             bottomText: job.opts.bottomText,
@@ -170,6 +173,7 @@ async function processSingleJob(job) {
 
         console.log(`[GH WORKER] Mengirim hasil ${job.jobId} ke VPS 1 (Saluran WA)...`);
         const bridgeRes = await requestJson(VPS1_BRIDGE_URL, '/api/bridge/submit', 'POST', {
+            customCode: job.jobId,
             ip: job.ip,
             webpBase64,
             oggBase64,
