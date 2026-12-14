@@ -174,7 +174,7 @@ async function processWebStickerJob(opts) {
         outOggPath
     } = opts;
 
-    const targetBytes = Math.min(495 * 1024, Math.max(150 * 1024, Number(maxTargetBytes) || 350 * 1024));
+    const targetBytes = Math.min(800 * 1024, Math.max(150 * 1024, Number(maxTargetBytes) || 450 * 1024));
     const safeMaxDur = Math.max(1, Math.min(Number(maxDurLimit) || 10, Number(durationSec) || 5));
 
     // 1. Jika file sudah di-render di browser client (preRendered)
@@ -256,7 +256,7 @@ async function processWebStickerJob(opts) {
     const safeStart = (actualVidDur > 0 && startSec >= actualVidDur) ? 0 : Math.max(0, Number(startSec) || 0);
     const maxAvail = actualVidDur > 0 ? Math.max(0.5, actualVidDur - safeStart) : safeMaxDur;
     const safeDur = Math.max(0.5, Math.min(safeMaxDur, maxAvail));
-    const safeFps = Math.max(5, Math.min(Number(maxFpsLimit) || 15, Number(fps) || 10));
+    const safeFps = Math.max(1, Math.min(Number(maxFpsLimit) || 15, Number(fps) || 10));
     const ssFlag = safeStart > 0 ? `-ss ${safeStart}` : '';
 
     const ladder = quality === 'low'
@@ -268,6 +268,7 @@ async function processWebStickerJob(opts) {
         ]
         : (quality === 'high'
             ? [
+                { dim: 320, fps: safeFps, q: 75 },
                 { dim: 256, fps: safeFps, q: 78 },
                 { dim: 240, fps: safeFps, q: 68 },
                 { dim: 224, fps: safeFps, q: 58 },
