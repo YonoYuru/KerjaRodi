@@ -1,63 +1,24 @@
 const fs = require('fs');
-const path = require('path');
-const os = require('os');
 const { exec } = require('child_process');
+const WebP = require('node-webpmux');
 
-const MAX_STICKER_HARD_BYTES = 510000;
-const PERF_LOG_PATH = path.join(__dirname, 'sticker_perf.log');
-
-function getSystemMetrics() {
-    const load = os.loadavg().map(n => n.toFixed(2)).join(', ');
-    const freeMb = Math.round(os.freemem() / 1024 / 1024);
-    const totalMb = Math.round(os.totalmem() / 1024 / 1024);
-    const cpuCount = os.cpus()?.length || 1;
-    return `LoadAvg=[${load}] (${cpuCount} vCPU) | FreeRAM=${freeMb}/${totalMb}MB`;
-}
-
-function appendPerfLog(jobTag, message) {
-    const ts = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour12: false });
-    const line = `[${ts} WIB] [${jobTag}] ${message}`;
-    console.log(line);
-}
-
-function runExec(cmd, jobTag = 'CMD', stepLabel = 'exec') {
-    const t0 = Date.now();
-    appendPerfLog(jobTag, `START ${stepLabel} | ${getSystemMetrics()}`);
-
+function runExec(cmd) {
     return new Promise((resolve, reject) => {
-        exec(cmd, { maxBuffer: 40 * 1024 * 1024 }, (err, stdout, stderr) => {
-            const elapsedMs = Date.now() - t0;
-            if (err) {
-                appendPerfLog(jobTag, `ERROR ${stepLabel} (${elapsedMs}ms) | ${err.message}`);
-                return reject(new Error(stderr || err.message));
-            }
-            appendPerfLog(jobTag, `DONE  ${stepLabel} | WallTime=${elapsedMs}ms`);
+        exec(cmd, { maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
+            if (err) return reject(new Error(stderr || err.message));
             resolve(stdout);
         });
     });
 }
 
-function probeMedia(filePath) {
+function probeMediaDurationSec(filePath) {
     return new Promise((resolve) => {
         exec(
-            `ffprobe -v error -show_entries format=duration -show_entries stream=codec_type,width,height -of json "${filePath}"`,
+            `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${filePath}"`,
             (err, stdout) => {
-                if (err) return resolve({ duration: 0, hasAudio: false, width: 0, height: 0 });
-                try {
-                    const info = JSON.parse(stdout);
-                    const duration = parseFloat(info?.format?.duration) || 0;
-                    const streams = Array.isArray(info?.streams) ? info.streams : [];
-                    const hasAudio = streams.some(s => s.codec_type === 'audio');
-                    const vStream = streams.find(s => s.codec_type === 'video') || {};
-                    resolve({
-                        duration,
-                        hasAudio,
-                        width: Number(vStream.width) || 0,
-                        height: Number(vStream.height) || 0
-                    });
-                } catch (e) {
-                    resolve({ duration: 0, hasAudio: false, width: 0, height: 0 });
-                }
+                if (err) return resolve(0);
+                const val = parseFloat(String(stdout || '').trim());
+                resolve(!isNaN(val) && val > 0 ? val : 0);
             }
         );
     });
@@ -69,11 +30,9 @@ function wrapDrawtextLines(rawText, maxCharsPerLine = 18, maxLines = 3) {
     const lines = [];
     let current = '';
     for (const w of words) {
-        if (!current) {
-            current = w;
-        } else if ((current + ' ' + w).length <= maxCharsPerLine) {
-            current += ' ' + w;
-        } else {
+        if (!current) current = w;
+        else if ((current + ' ' + w).length <= maxCharsPerLine) current += ' ' + w;
+        else {
             lines.push(current);
             current = w;
         }
@@ -96,9 +55,10 @@ function findBoldFontOpt() {
     const fontCandidates = [
         '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
         '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
-        '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf'
+        '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf',
+        'C\\:/Windows/Fonts/arialbd.ttf'
     ];
-    const found = fontCandidates.find(f => fs.existsSync(f));
+    const found = fontCandidates.find(f => fs.existsSync(f.replace('\\:', ':')));
     return found ? `:fontfile='${found}'` : '';
 }
 
@@ -111,25 +71,21 @@ function getStickerTextFilter(topText, bottomText, targetDim) {
     const fontOpt = findBoldFontOpt();
 
     if (topText && topText.trim()) {
-        const topLines = wrapDrawtextLines(topText, 18, 3);
-        topLines.forEach((line, idx) => {
+        wrapDrawtextLines(topText, 18, 3).forEach((line, idx) => {
             const safe = escapeFfmpegDrawtext(line);
-            const yPos = margin + idx * lineGap;
             filters.push(
-                `drawtext=text='${safe}'${fontOpt}:fontcolor=white:fontsize=${fontSize}:borderw=${borderW}:bordercolor=black:x=(w-text_w)/2:y=${yPos}`
+                `drawtext=text='${safe}'${fontOpt}:fontcolor=white:fontsize=${fontSize}:borderw=${borderW}:bordercolor=black:x=(w-text_w)/2:y=${margin + idx * lineGap}`
             );
         });
     }
 
     if (bottomText && bottomText.trim()) {
         const botLines = wrapDrawtextLines(bottomText, 18, 3);
-        const totalLines = botLines.length;
         botLines.forEach((line, idx) => {
             const safe = escapeFfmpegDrawtext(line);
-            const revIdx = totalLines - 1 - idx;
-            const yPos = `h-text_h-${margin + revIdx * lineGap}`;
+            const revIdx = botLines.length - 1 - idx;
             filters.push(
-                `drawtext=text='${safe}'${fontOpt}:fontcolor=white:fontsize=${fontSize}:borderw=${borderW}:bordercolor=black:x=(w-text_w)/2:y=${yPos}`
+                `drawtext=text='${safe}'${fontOpt}:fontcolor=white:fontsize=${fontSize}:borderw=${borderW}:bordercolor=black:x=(w-text_w)/2:y=h-text_h-${margin + revIdx * lineGap}`
             );
         });
     }
@@ -137,184 +93,226 @@ function getStickerTextFilter(topText, bottomText, targetDim) {
     return filters.length > 0 ? ',' + filters.join(',') : '';
 }
 
-function buildFreeCropAndScaleFilter(cropBox, targetDim) {
+function buildCropAndScaleFilter(cropBox, targetDim) {
     let cropPart = '';
     if (cropBox && typeof cropBox === 'object') {
-        const x = Math.max(0, Math.min(0.95, Number(cropBox.x) || 0));
-        const y = Math.max(0, Math.min(0.95, Number(cropBox.y) || 0));
-        const w = Math.max(0.05, Math.min(1 - x, Number(cropBox.w) || 1));
-        const h = Math.max(0.05, Math.min(1 - y, Number(cropBox.h) || 1));
-        cropPart = `crop=trunc(iw*${w.toFixed(4)}/2)*2:trunc(ih*${h.toFixed(4)}/2)*2:trunc(iw*${x.toFixed(4)}):trunc(ih*${y.toFixed(4)}),`;
+        const cx = Math.max(0, Math.min(0.95, Number(cropBox.x) || 0));
+        const cy = Math.max(0, Math.min(0.95, Number(cropBox.y) || 0));
+        const cw = Math.max(0.05, Math.min(1 - cx, Number(cropBox.w) || 1));
+        const ch = Math.max(0.05, Math.min(1 - cy, Number(cropBox.h) || 1));
+        if (cx > 0.001 || cy > 0.001 || cw < 0.999 || ch < 0.999) {
+            cropPart = `crop=iw*${cw}:ih*${ch}:iw*${cx}:ih*${cy},`;
+        }
     }
     return `${cropPart}scale='if(gte(iw,ih),${targetDim},-2)':'if(gte(iw,ih),-2,${targetDim})',pad=${targetDim}:${targetDim}:(${targetDim}-iw)/2:(${targetDim}-ih)/2:color=0x00000000`;
 }
 
-async function extractAudioToOpus(audioInputPath, outOggPath, startSec = 0, durationSec = 6, jobTag = 'AUDIO') {
-    const ssFlag = startSec > 0 ? `-ss ${startSec}` : '';
-    const cmd = `ffmpeg -y ${ssFlag} -i "${audioInputPath}" -t ${durationSec} -vn -c:a libopus -b:a 48k -ac 1 -ar 48000 -application voip "${outOggPath}"`;
+async function addStickerExif(webpPath, packname = 'Yonru Web Sticker', author = 'Saluran WA') {
+    const img = new WebP.Image();
+    await img.load(webpPath);
+
+    const json = {
+        'sticker-pack-id': 'f635256e-4b03-48b0-a503-d33637268ccd',
+        'sticker-pack-name': packname,
+        'sticker-pack-publisher': author,
+        'android-app-store-link': 'https://play.google.com/store/apps/details?id=com.whatsapp',
+        'ios-app-store-link': 'https://itunes.apple.com/app/id310633997?mt=8',
+        'emojis': ['🔊']
+    };
+
+    const exifAttr = Buffer.from([
+        0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x16, 0x00, 0x00, 0x00
+    ]);
+    const jsonBuff = Buffer.from(JSON.stringify(json), 'utf-8');
+    const exif = Buffer.concat([exifAttr, jsonBuff]);
+    exif.writeUIntLE(jsonBuff.length, 14, 4);
+
+    img.exif = exif;
+    await img.save(webpPath);
+}
+
+async function extractAudioToOgg(audioSourcePath, outOggPath, startSec, durationSec) {
+    const actualDur = await probeMediaDurationSec(audioSourcePath);
+    const safeStart = (actualDur > 0 && startSec >= actualDur) ? 0 : Math.max(0, Number(startSec) || 0);
+    const maxAvail = actualDur > 0 ? Math.max(0.5, actualDur - safeStart) : (Number(durationSec) || 5);
+    const safeDur = Math.max(0.5, Math.min(Number(durationSec) || 5, maxAvail));
+    const ssFlag = safeStart > 0 ? `-ss ${safeStart}` : '';
+
     try {
-        await runExec(cmd, jobTag, `extractAudioToOpus(dur=${durationSec}s)`);
+        await runExec(`ffmpeg -y ${ssFlag} -i "${audioSourcePath}" -t ${safeDur} -vn -c:a libopus -b:a 48k -ac 1 -ar 48000 -application voip "${outOggPath}"`);
         if (fs.existsSync(outOggPath) && fs.statSync(outOggPath).size > 100) {
-            const p = await probeMedia(outOggPath);
+            const probed = await probeMediaDurationSec(outOggPath);
             return {
                 hasAudio: true,
-                audioDurationSec: Math.max(1, Math.round(p.duration || durationSec))
+                audioDurationSec: Math.max(1, Math.round(probed > 0 ? probed : safeDur))
             };
         }
     } catch (_) {}
-    return { hasAudio: false, audioDurationSec: 1 };
+    return { hasAudio: false, audioDurationSec: 0 };
 }
 
-async function processWebStickerJob({
-    mediaPath,
-    isVideo,
-    audioPath,
-    startSec = 0,
-    durationSec = 5,
-    audioStartSec = 0,
-    maxDurLimit = 10,
-    maxFpsLimit = 15,
-    cropBox = null,
-    topText = '',
-    bottomText = '',
-    outWebpPath,
-    outOggPath
-}) {
-    const jobTag = `GH-${Date.now().toString().slice(-5)}`;
-    const jobStart = Date.now();
-    const inSizeKb = fs.existsSync(mediaPath) ? Math.round(fs.statSync(mediaPath).size / 1024) : 0;
+async function processWebStickerJob(opts) {
+    const {
+        mediaPath,
+        isVideo,
+        preRendered = false,
+        audioPath = null,
+        startSec = 0,
+        durationSec = 5,
+        audioStartSec = 0,
+        maxDurLimit = 10,
+        maxFpsLimit = 15,
+        fps = 10,
+        quality = 'medium',
+        maxTargetBytes = 350 * 1024,
+        cropBox = null,
+        topText = '',
+        bottomText = '',
+        outWebpPath,
+        outOggPath
+    } = opts;
 
-    appendPerfLog(jobTag, `MULAI JOB | Type=${isVideo ? 'VIDEO' : 'IMAGE'} | InputSize=${inSizeKb}KB | ReqDur=${durationSec}s | MaxFPS=${maxFpsLimit}`);
+    const targetBytes = Math.min(495 * 1024, Math.max(150 * 1024, Number(maxTargetBytes) || 350 * 1024));
+    const safeMaxDur = Math.max(1, Math.min(Number(maxDurLimit) || 10, Number(durationSec) || 5));
 
-    const hardDur = Math.max(1, Math.min(Number(maxDurLimit) || 10, 30));
-    const hardFps = Math.max(5, Math.min(Number(maxFpsLimit) || 15, 24));
+    // 1. Jika file sudah di-render di browser client (preRendered)
+    if (preRendered) {
+        fs.copyFileSync(mediaPath, outWebpPath);
+        await addStickerExif(outWebpPath);
+        const buf = fs.readFileSync(outWebpPath);
+        const isAnimated = buf.includes(Buffer.from('ANMF'));
 
-    const mediaProbe = await probeMedia(mediaPath);
-    const hasCustomAudio = Boolean(audioPath && fs.existsSync(audioPath));
-
-    // KASUS 1: FOTO + MP3 TERPISAH => STIKER BERSUARA
-    if (!isVideo && hasCustomAudio) {
-        const audioProbe = await probeMedia(audioPath);
-        const safeAStart = (audioProbe.duration > 0 && audioStartSec >= audioProbe.duration) ? 0 : Math.max(0, Number(audioStartSec) || 0);
-        const availAudioDur = audioProbe.duration > 0 ? Math.max(1, audioProbe.duration - safeAStart) : (Number(durationSec) || 5);
-        const safeDur = Math.max(1, Math.min(Number(durationSec) || 5, hardDur, availAudioDur));
-
-        const steps = [
-            { dim: 224, q: 75 },
-            { dim: 184, q: 58 },
-            { dim: 144, q: 42 }
-        ];
-
-        let finalDim = 224;
-        for (let i = 0; i < steps.length; i++) {
-            const st = steps[i];
-            const baseScale = buildFreeCropAndScaleFilter(cropBox, st.dim);
-            const txtFilter = getStickerTextFilter(topText, bottomText, st.dim);
-            const vf = `${baseScale}${txtFilter},fps=2,format=yuva420p`;
-            await runExec(
-                `ffmpeg -y -loop 1 -t ${safeDur} -i "${mediaPath}" -vf "${vf}" ` +
-                `-vcodec libwebp -lossless 0 -compression_level 3 -q:v ${st.q} -loop 0 -preset default -an "${outWebpPath}"`,
-                jobTag,
-                `PhotoSound-Step${i + 1}(dim=${st.dim},q=${st.q})`
-            );
-            finalDim = st.dim;
-            if (fs.existsSync(outWebpPath) && fs.statSync(outWebpPath).size <= MAX_STICKER_HARD_BYTES) break;
+        let audioInfo = { hasAudio: false, audioDurationSec: 0 };
+        if (audioPath && fs.existsSync(audioPath)) {
+            audioInfo = await extractAudioToOgg(audioPath, outOggPath, audioStartSec, safeMaxDur);
         }
 
-        const audioRes = await extractAudioToOpus(audioPath, outOggPath, safeAStart, safeDur, jobTag);
-        appendPerfLog(jobTag, `SELESAI (${Date.now() - jobStart}ms)`);
         return {
+            hasAudio: audioInfo.hasAudio,
+            isAnimated: isAnimated || audioInfo.hasAudio,
+            dimension: 512,
+            audioDurationSec: audioInfo.audioDurationSec,
+            fps: Math.max(1, Number(fps) || 10)
+        };
+    }
+
+    // 2. Foto + Audio terpisah -> Stiker Suara
+    if (!isVideo && audioPath && fs.existsSync(audioPath)) {
+        const audioInfo = await extractAudioToOgg(audioPath, outOggPath, audioStartSec, safeMaxDur);
+        const dur = audioInfo.hasAudio ? audioInfo.audioDurationSec : safeMaxDur;
+        const baseDim = quality === 'low' ? 160 : (quality === 'high' ? 256 : 200);
+        const baseQ = quality === 'low' ? 45 : (quality === 'high' ? 85 : 65);
+
+        const vf = `${buildCropAndScaleFilter(cropBox, baseDim)}${getStickerTextFilter(topText, bottomText, baseDim)},fps=2,format=yuva420p`;
+        await runExec(`ffmpeg -y -loop 1 -t ${dur} -i "${mediaPath}" -vf "${vf}" -vcodec libwebp -lossless 0 -compression_level 6 -q:v ${baseQ} -loop 0 -preset default -an "${outWebpPath}"`);
+
+        let finalDim = baseDim;
+        if (fs.existsSync(outWebpPath) && fs.statSync(outWebpPath).size > targetBytes) {
+            finalDim = quality === 'low' ? 128 : 160;
+            const vf2 = `${buildCropAndScaleFilter(cropBox, finalDim)}${getStickerTextFilter(topText, bottomText, finalDim)},fps=2,format=yuva420p`;
+            await runExec(`ffmpeg -y -loop 1 -t ${dur} -i "${mediaPath}" -vf "${vf2}" -vcodec libwebp -lossless 0 -compression_level 6 -q:v 38 -loop 0 -preset default -an "${outWebpPath}"`);
+        }
+
+        await addStickerExif(outWebpPath);
+        return {
+            hasAudio: audioInfo.hasAudio,
             isAnimated: true,
-            hasAudio: audioRes.hasAudio,
             dimension: finalDim,
-            audioDurationSec: audioRes.audioDurationSec,
+            audioDurationSec: audioInfo.audioDurationSec,
             fps: 2
         };
     }
 
-    // KASUS 2: FOTO STATIS (TANPA MP3)
-    if (!isVideo && !hasCustomAudio) {
-        const presets = [
-            { dim: 512, q: 82 },
-            { dim: 448, q: 68 },
-            { dim: 360, q: 52 }
-        ];
-        let finalDim = 512;
-        for (let i = 0; i < presets.length; i++) {
-            const st = presets[i];
-            const baseScale = buildFreeCropAndScaleFilter(cropBox, st.dim);
-            const txtFilter = getStickerTextFilter(topText, bottomText, st.dim);
-            const vf = `${baseScale}${txtFilter},format=rgba`;
-            await runExec(
-                `ffmpeg -y -i "${mediaPath}" -vf "${vf}" -vcodec libwebp -lossless 0 -compression_level 3 -q:v ${st.q} "${outWebpPath}"`,
-                jobTag,
-                `PhotoStatic-Step${i + 1}(dim=${st.dim},q=${st.q})`
-            );
-            finalDim = st.dim;
-            if (fs.existsSync(outWebpPath) && fs.statSync(outWebpPath).size <= MAX_STICKER_HARD_BYTES) break;
+    // 3. Foto statis biasa (tanpa audio)
+    if (!isVideo) {
+        const presets = quality === 'low'
+            ? [{ dim: 320, q: 55 }, { dim: 256, q: 42 }, { dim: 200, q: 32 }]
+            : (quality === 'high'
+                ? [{ dim: 512, q: 92 }, { dim: 512, q: 80 }, { dim: 512, q: 68 }, { dim: 448, q: 62 }]
+                : [{ dim: 512, q: 78 }, { dim: 448, q: 65 }, { dim: 384, q: 52 }]);
+
+        let finalDim = presets[0].dim;
+        for (const step of presets) {
+            finalDim = step.dim;
+            const vf = `${buildCropAndScaleFilter(cropBox, step.dim)}${getStickerTextFilter(topText, bottomText, step.dim)},format=rgba`;
+            await runExec(`ffmpeg -y -i "${mediaPath}" -vf "${vf}" -vcodec libwebp -lossless 0 -q:v ${step.q} "${outWebpPath}"`);
+            if (fs.existsSync(outWebpPath) && fs.statSync(outWebpPath).size <= targetBytes) break;
         }
-        appendPerfLog(jobTag, `SELESAI (${Date.now() - jobStart}ms)`);
+
+        await addStickerExif(outWebpPath);
         return {
-            isAnimated: false,
             hasAudio: false,
+            isAnimated: false,
             dimension: finalDim,
-            audioDurationSec: 1,
+            audioDurationSec: 0,
             fps: 1
         };
     }
 
-    // KASUS 3: VIDEO
-    const safeStart = (mediaProbe.duration > 0 && startSec >= mediaProbe.duration) ? 0 : Math.max(0, Number(startSec) || 0);
-    const maxAvailDur = mediaProbe.duration > 0 ? Math.max(0.5, mediaProbe.duration - safeStart) : (Number(durationSec) || 5);
-    const safeDur = Math.max(0.5, Math.min(Number(durationSec) || 5, hardDur, maxAvailDur));
+    // 4. Video (dengan audio bawaan video atau audio pengganti)
+    const actualVidDur = await probeMediaDurationSec(mediaPath);
+    const safeStart = (actualVidDur > 0 && startSec >= actualVidDur) ? 0 : Math.max(0, Number(startSec) || 0);
+    const maxAvail = actualVidDur > 0 ? Math.max(0.5, actualVidDur - safeStart) : safeMaxDur;
+    const safeDur = Math.max(0.5, Math.min(safeMaxDur, maxAvail));
+    const safeFps = Math.max(5, Math.min(Number(maxFpsLimit) || 15, Number(fps) || 10));
     const ssFlag = safeStart > 0 ? `-ss ${safeStart}` : '';
 
-    const ladder = [
-        { dim: 224, fps: hardFps, q: 68 },
-        { dim: 192, fps: hardFps, q: 56 },
-        { dim: 168, fps: Math.min(hardFps, 12), q: 46 },
-        { dim: 144, fps: Math.min(hardFps, 10), q: 38 },
-        { dim: 120, fps: Math.min(hardFps, 8),  q: 30 }
-    ];
+    const ladder = quality === 'low'
+        ? [
+            { dim: 160, fps: safeFps, q: 42 },
+            { dim: 144, fps: safeFps, q: 34 },
+            { dim: 128, fps: safeFps, q: 28 },
+            { dim: 112, fps: Math.min(safeFps, 10), q: 24 }
+        ]
+        : (quality === 'high'
+            ? [
+                { dim: 256, fps: safeFps, q: 78 },
+                { dim: 240, fps: safeFps, q: 68 },
+                { dim: 224, fps: safeFps, q: 58 },
+                { dim: 200, fps: safeFps, q: 52 },
+                { dim: 176, fps: safeFps, q: 44 },
+                { dim: 152, fps: safeFps, q: 38 },
+                { dim: 128, fps: Math.min(safeFps, 12), q: 32 }
+            ]
+            : [
+                { dim: 200, fps: safeFps, q: 60 },
+                { dim: 176, fps: safeFps, q: 48 },
+                { dim: 160, fps: safeFps, q: 42 },
+                { dim: 144, fps: Math.min(safeFps, 12), q: 36 },
+                { dim: 128, fps: Math.min(safeFps, 10), q: 32 }
+            ]);
 
     let finalDim = ladder[0].dim;
-    let finalFps = hardFps;
-    for (let i = 0; i < ladder.length; i++) {
-        const st = ladder[i];
-        const baseScale = buildFreeCropAndScaleFilter(cropBox, st.dim);
-        const txtFilter = getStickerTextFilter(topText, bottomText, st.dim);
-        const vf = `fps=${st.fps},${baseScale}${txtFilter},format=yuva420p`;
-        await runExec(
-            `ffmpeg -y ${ssFlag} -i "${mediaPath}" -t ${safeDur} -vf "${vf}" ` +
-            `-vcodec libwebp -lossless 0 -compression_level 3 -q:v ${st.q} -loop 0 -preset default -an -fps_mode passthrough "${outWebpPath}"`,
-            jobTag,
-            `VideoLadder-Iter${i + 1}(dim=${st.dim},fps=${st.fps},q=${st.q},dur=${safeDur}s)`
-        );
-        finalDim = st.dim;
-        finalFps = st.fps;
-        if (fs.existsSync(outWebpPath) && fs.statSync(outWebpPath).size <= MAX_STICKER_HARD_BYTES) break;
+    let usedFps = ladder[0].fps;
+
+    for (const step of ladder) {
+        finalDim = step.dim;
+        usedFps = step.fps;
+        const vf = `fps=${step.fps},${buildCropAndScaleFilter(cropBox, step.dim)}${getStickerTextFilter(topText, bottomText, step.dim)},format=yuva420p`;
+        await runExec(`ffmpeg -y ${ssFlag} -i "${mediaPath}" -t ${safeDur} -vf "${vf}" -vcodec libwebp -lossless 0 -compression_level 6 -q:v ${step.q} -loop 0 -preset default -an -fps_mode passthrough "${outWebpPath}"`);
+        if (fs.existsSync(outWebpPath) && fs.statSync(outWebpPath).size <= targetBytes) break;
     }
 
-    let audioRes = { hasAudio: false, audioDurationSec: Math.max(1, Math.round(safeDur)) };
-    if (hasCustomAudio) {
-        const audioProbe = await probeMedia(audioPath);
-        const safeAStart = (audioProbe.duration > 0 && audioStartSec >= audioProbe.duration) ? 0 : Math.max(0, Number(audioStartSec) || 0);
-        audioRes = await extractAudioToOpus(audioPath, outOggPath, safeAStart, safeDur, jobTag);
-    } else if (mediaProbe.hasAudio) {
-        audioRes = await extractAudioToOpus(mediaPath, outOggPath, safeStart, safeDur, jobTag);
+    await addStickerExif(outWebpPath);
+
+    let audioInfo = { hasAudio: false, audioDurationSec: 0 };
+    if (audioPath && fs.existsSync(audioPath)) {
+        audioInfo = await extractAudioToOgg(audioPath, outOggPath, audioStartSec, safeDur);
+    } else {
+        audioInfo = await extractAudioToOgg(mediaPath, outOggPath, safeStart, safeDur);
     }
 
-    appendPerfLog(jobTag, `SELESAI TOTAL (${Date.now() - jobStart}ms)`);
     return {
+        hasAudio: audioInfo.hasAudio,
         isAnimated: true,
-        hasAudio: audioRes.hasAudio,
         dimension: finalDim,
-        audioDurationSec: audioRes.audioDurationSec,
-        fps: finalFps
+        audioDurationSec: audioInfo.audioDurationSec,
+        fps: usedFps
     };
 }
 
 module.exports = {
-    processWebStickerJob,
-    PERF_LOG_PATH
+    processWebStickerJob
 };
